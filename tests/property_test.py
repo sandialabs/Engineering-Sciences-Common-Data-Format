@@ -581,6 +581,7 @@ def test_scalar_string_property_rejects_list_of_strings():
         ("u8", np.array([2**64 - 1], dtype=np.uint64)),
         ("i8", np.array([2**63 - 1], dtype=np.uint64)),
         ("f4", np.array([1.5, np.nan, np.inf])),
+        ("f4", np.array([-np.inf, float(np.finfo(np.float32).max)])),
         ("f8", np.array([2**53], dtype=np.int64)),
         ("c8", np.array([1.5 - 2.25j, complex(np.nan, 1.0)])),
         ("f8", np.array([1.0 + 0.0j])),
@@ -633,14 +634,18 @@ def test_lossy_assignment_warns_and_stores_converted_values(
         ("u1", np.nan, "NaN or infinite"),
         ("i4", np.array([1.0, -np.inf]), "NaN or infinite"),
         ("u1", complex(np.nan, 0.0), "NaN or infinite"),
+        ("f4", 1e300, "magnitudes up to"),
+        ("f4", np.array([1.0, -1e39]), "magnitudes up to"),
+        ("c8", complex(1.0, 1e300), "magnitudes up to"),
     ],
 )
-def test_out_of_range_or_non_finite_integer_assignment_raises(
+def test_out_of_range_or_non_finite_assignment_raises(
     datatype, value, message
 ):
     # Out-of-range and non-finite values have no meaningful integer
-    # representation (NumPy would wrap them), so they are rejected and the
-    # stored data is left unchanged.
+    # representation (NumPy would wrap them), and finite values too large
+    # for a floating-point type would become infinite. Both are rejected
+    # and the stored data is left unchanged.
     prop = escdf.Property("p", datatype, np.shape(value))
     prop[...] = np.zeros(np.shape(value))
 

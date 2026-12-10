@@ -994,7 +994,8 @@ def integer_or_real_specification(tmp_path):
         "counts - f8 - num_values - or:counts:real_numbers\n"
         "offset - u8 - scalar - or:offset:unsigned_offset\n"
         "offset - i8 - scalar - or:offset:signed_offset\n"
-        "only_count - u1 - scalar\n",
+        "only_count - u1 - scalar\n"
+        "only_single - f4 - scalar\n",
         encoding="utf-8",
     )
     escdf.reload_specification_cache()
@@ -1071,3 +1072,14 @@ def test_out_of_range_assignment_to_single_definition_property_reports_cause(
         dataset.only_count = value
 
     assert message in str(error.value.__cause__)
+
+
+def test_float_overflow_assignment_to_single_definition_property_reports_cause(
+    integer_or_real_specification,
+):
+    dataset = escdf.Dataset("ds", "integer_or_real_spec", "Lossy cast test")
+
+    with pytest.raises(ValueError, match="Could not build") as error:
+        dataset.only_single = 1e300
+
+    assert "magnitudes up to" in str(error.value.__cause__)

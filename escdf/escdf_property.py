@@ -80,7 +80,8 @@ def _convert_for_storage(name, value, datatype):
     ------
     ValueError
         If an integer datatype is assigned NaN, infinite, or out-of-range
-        values, which have no meaningful integer representation.
+        values, which have no meaningful integer representation, or if a
+        finite value is too large for a floating-point datatype.
 
     Warns
     -----
@@ -128,6 +129,22 @@ def _convert_for_storage(name, value, datatype):
         # including precision the assigned datatype can't distinguish
         # when the two are compared directly (e.g. large i8 against f8).
         round_trip = converted.astype(value_array.dtype)
+    if target.kind in "fc":
+        # A finite value that becomes infinite is out of range for the
+        # smaller floating-point type, not merely rounded.
+        overflowed = np.zeros(value_array.shape, dtype=bool)
+        for assigned, stored in [
+            (value_array.real, converted.real),
+            (np.imag(value_array), np.imag(converted)),
+        ]:
+            overflowed |= np.isfinite(assigned) & ~np.isfinite(stored)
+        if np.any(overflowed):
+            example = value_array[overflowed].flat[0]
+            raise ValueError(
+                f"Cannot store value {example} in property {name} with "
+                f"datatype {datatype}, which holds magnitudes up to "
+                f"{np.finfo(target).max}."
+            )
     differs = ~_elementwise_equal_with_nan(round_trip, value_array)
     if np.any(differs):
         index = np.argwhere(differs)[0] if differs.ndim else ()
@@ -532,7 +549,8 @@ class ESCDFProperty:
         ------
         ValueError
             If an integer property is assigned NaN, infinite, or
-            out-of-range values.
+            out-of-range values, or a floating-point property is assigned
+            a finite value too large for its datatype.
 
         Warns
         -----
