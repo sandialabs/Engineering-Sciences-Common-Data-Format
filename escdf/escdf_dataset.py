@@ -168,6 +168,34 @@ def _suppress_candidate_cast_warnings():
         yield
 
 
+def _arrays_equal_with_nan(first, second):
+    """
+    Return whether two arrays are equal, treating NaN as equal to NaN.
+
+    Complex values are compared by real and imaginary parts separately, so
+    a NaN in one part does not mask a difference in the other part.
+
+    Parameters
+    ----------
+    first : array-like
+        First array to compare.
+    second : array-like
+        Second array to compare.
+
+    Returns
+    -------
+    bool
+        ``True`` if the arrays have the same shape and equal values.
+    """
+    first = np.asarray(first)
+    second = np.asarray(second)
+    if np.iscomplexobj(first) or np.iscomplexobj(second):
+        return np.array_equal(
+            first.real, second.real, equal_nan=True
+        ) and np.array_equal(first.imag, second.imag, equal_nan=True)
+    return np.array_equal(first, second, equal_nan=True)
+
+
 # Initialize packaged defaults at import time to preserve existing behavior.
 _get_specification_registry(force_reload=True)
 
@@ -802,7 +830,7 @@ class ESCDFDataset:
                     check_against_array[...] = candidate_data
                 is_equal = True
                 for key, value in np.ndenumerate(check_against_array):
-                    if np.any(prop[key] != value):
+                    if not _arrays_equal_with_nan(prop[key], value):
                         is_equal = False
                         break
             elif property_definition.datatype in check_against:
@@ -811,7 +839,7 @@ class ESCDFDataset:
                 )
                 with _suppress_candidate_cast_warnings():
                     check_against_array[...] = candidate_data
-                is_equal = np.all(check_against_array == prop[...])
+                is_equal = _arrays_equal_with_nan(check_against_array, prop[...])
             else:
                 is_equal = True
 

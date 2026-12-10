@@ -901,3 +901,27 @@ def test_choosing_candidate_datatype_emits_no_cast_warnings(
     assert [str(w.message) for w in record] == []
     assert dataset.value.datatype == expected_datatype
     np.testing.assert_array_equal(dataset.value[...], value)
+
+
+@pytest.mark.parametrize(
+    "dataset_type, value, expected_datatype",
+    [
+        ("scalar", np.float64(np.nan), "f4"),
+        ("vector", np.array([1.0, np.nan]), "f4"),
+        ("vector", np.array([0.1, np.nan]), "f8"),
+        ("scalar", np.complex128(complex(1.0, np.nan)), "c8"),
+        ("scalar", np.complex128(complex(0.1, np.nan)), "c16"),
+        ("scalar", np.complex128(complex(np.nan, 0.1)), "c16"),
+    ],
+)
+def test_choosing_candidate_datatype_accepts_nan_values(
+    dataset_type, value, expected_datatype
+):
+    # NaN never compares equal to itself, so the accuracy check must treat
+    # NaN as equal to NaN. A NaN in one complex part must not hide a loss of
+    # precision in the other part.
+    dataset = escdf.Dataset("ds", dataset_type, "Candidate datatype NaN test")
+    dataset.value = value
+
+    assert dataset.value.datatype == expected_datatype
+    np.testing.assert_array_equal(dataset.value[...], value)

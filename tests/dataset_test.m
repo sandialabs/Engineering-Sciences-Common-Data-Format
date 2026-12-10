@@ -815,6 +815,32 @@ classdef dataset_test < matlab.unittest.TestCase
             H5F.close(file_id);
         end
 
+        function test_choosing_candidate_datatype_accepts_nan_values(testCase)
+            % NaN never compares equal to itself, so the accuracy check must
+            % treat NaN as equal to NaN. A NaN in one complex part must not
+            % hide a loss of precision in the other part.
+            cases = {
+                'scalar', NaN, 'f4';
+                'vector', [1.0; NaN], 'f4';
+                'vector', [0.1; NaN], 'f8';
+                'scalar', complex(1.0, NaN), 'c8';
+                'scalar', complex(0.1, NaN), 'c16';
+                'scalar', complex(NaN, 0.1), 'c16';
+                };
+            for i = 1:size(cases, 1)
+                dataset_type = cases{i, 1};
+                value = cases{i, 2};
+                expected_datatype = cases{i, 3};
+                ds = escdf_dataset('ds', dataset_type, 'Candidate datatype NaN test');
+                ds.value = value;
+
+                testCase.verifyEqual(ds.value.get_format(), expected_datatype, ...
+                    sprintf('Unexpected datatype for %s', mat2str(value)));
+                testCase.verifyTrue(isequaln(double(ds.value.get_data()), value), ...
+                    sprintf('Value not preserved for %s', mat2str(value)));
+            end
+        end
+
     end
 
 end

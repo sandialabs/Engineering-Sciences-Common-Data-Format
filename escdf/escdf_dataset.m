@@ -1374,7 +1374,9 @@ classdef escdf_dataset < handle & dynamicprops
                     continue
                 end
 
-                if isequal(property.get_data(), array) || (length(acceptable_property_definitions) == 1)
+                % isequaln treats NaN as equal to NaN so missing values do not
+                % reject every candidate datatype.
+                if isequaln(property.get_data(), array) || (length(acceptable_property_definitions) == 1)
                     all_properties{end+1} = property; %#ok<AGROW>
                     dimension_scores(end+1) = length(property.get_size()); %#ok<AGROW>
                     type_scores(end+1) = find(strcmp(preferred_type_order, property.get_format())); %#ok<AGROW>
