@@ -899,7 +899,8 @@ class StringArray(np.ndarray):
         Raises
         ------
         ValueError
-            If any assigned element is not a string.
+            If any assigned element is not a string, or if the value cannot
+            be broadcast to the indexed shape.
         """
         if isinstance(value, str):
             super().__setitem__(index, value)
@@ -907,4 +908,7 @@ class StringArray(np.ndarray):
             value_array = np.asarray(value, dtype=object)
             if not np.all([isinstance(v, str) for v in value_array.flat]):
                 raise ValueError("All elements must be strings.")
-            super().__setitem__(index, value)
+            # Assign the object array rather than the raw value so that NumPy
+            # broadcasts by shape. A raw sequence would otherwise be stored
+            # whole in a single element, e.g. a list in a scalar array.
+            super().__setitem__(index, value_array)

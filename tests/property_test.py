@@ -529,3 +529,42 @@ def test_closed_hdf5_property_rejects_data_access(hdf5_file_path):
     assert prop.name == "p1"
     assert prop.datatype == "f8"
     assert prop.shape == (3,)
+
+
+@pytest.mark.parametrize(
+    "shape, index, value, expected",
+    [
+        ((5,), slice(None, 3), "V", ["V", "V", "V", "", ""]),
+        ((5,), slice(None, 3), ["V"], ["V", "V", "V", "", ""]),
+        ((5,), slice(3, None), ["A", "mV"], ["", "", "", "A", "mV"]),
+        ((), Ellipsis, "V", "V"),
+        ((2, 2), (slice(None), 0), "X+", [["X+", ""], ["X+", ""]]),
+    ],
+)
+def test_string_array_broadcasts_by_shape(shape, index, value, expected):
+    array = escdf.escdf_property.StringArray(shape)
+    array[index] = value
+
+    assert array.tolist() == expected
+
+
+@pytest.mark.parametrize(
+    "shape, index, value",
+    [
+        ((), Ellipsis, ["V", "A"]),
+        ((5,), slice(None, 3), ["V", "A"]),
+    ],
+)
+def test_string_array_rejects_value_that_does_not_fit_shape(shape, index, value):
+    # A sequence must never be stored whole inside a single element.
+    array = escdf.escdf_property.StringArray(shape)
+
+    with pytest.raises(ValueError):
+        array[index] = value
+
+
+def test_scalar_string_property_rejects_list_of_strings():
+    dataset = escdf.Dataset("ds", "scalar", "Scalar string test")
+
+    with pytest.raises(ValueError):
+        dataset.unit = ["V", "A"]
