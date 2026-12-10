@@ -834,11 +834,12 @@ class ESCDFDataset:
                         is_equal = False
                         break
             elif property_definition.datatype in check_against:
-                check_against_array = np.ndarray(
-                    sizes, dtype=check_against[property_definition.datatype]
-                )
-                with _suppress_candidate_cast_warnings():
-                    check_against_array[...] = candidate_data
+                # Compare against the input in its own datatype. Casting it to
+                # a wider type first (e.g. u8) would truncate or wrap it the
+                # same way as the candidate and hide the loss (1.5 -> 1).
+                input_array = np.asarray(candidate_data)
+                check_against_array = np.ndarray(sizes, dtype=input_array.dtype)
+                check_against_array[...] = input_array
                 is_equal = _arrays_equal_with_nan(check_against_array, prop[...])
             else:
                 is_equal = True

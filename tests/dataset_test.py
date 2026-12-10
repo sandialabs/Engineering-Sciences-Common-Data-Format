@@ -973,3 +973,56 @@ def test_choosing_candidate_prefers_definition_matching_input_rank(
     stored = getattr(dataset, property_name)
     assert tuple(stored.shape) == expected_shape
     assert np.array_equal(np.asarray(stored[...], dtype=object), np.asarray(value, dtype=object))
+
+
+@pytest.fixture
+def integer_or_real_specification(tmp_path):
+    # Each property accepts a small integer type or a wider type, so a lossy
+    # cast to the integer type must be rejected in favor of the wider one.
+    spec_dir = tmp_path / "integer_specs"
+    spec_dir.mkdir()
+    (spec_dir / "integer_or_real_spec.txt").write_text(
+        "integer_or_real_spec - v0.1.0\n"
+        "-----------------------------\n"
+        "extends: activity_result\n"
+        "\n"
+        "properties\n"
+        "----------\n"
+        "count - u1 - scalar - or:count:small_integer\n"
+        "count - f8 - scalar - or:count:real_number\n"
+        "counts - u1 - num_values - or:counts:small_integers\n"
+        "counts - f8 - num_values - or:counts:real_numbers\n"
+        "offset - u8 - scalar - or:offset:unsigned_offset\n"
+        "offset - i8 - scalar - or:offset:signed_offset\n",
+        encoding="utf-8",
+    )
+    escdf.reload_specification_cache()
+    escdf.load_specification_directory(str(spec_dir))
+    yield
+    escdf.reload_specification_cache()
+
+
+@pytest.mark.parametrize(
+    "property_name, value, expected_datatype",
+    [
+        ("count", 1.5, "f8"),
+        ("count", np.float64(0.5), "f8"),
+        ("count", 3.0, "u1"),
+        ("counts", np.array([1.0, 2.5]), "f8"),
+        ("counts", np.array([1.0, 2.0]), "u1"),
+        ("offset", np.int64(-1), "i8"),
+        ("offset", np.int64(5), "u8"),
+    ],
+)
+def test_choosing_candidate_rejects_lossy_integer_casts(
+    integer_or_real_specification, property_name, value, expected_datatype
+):
+    # Values must be compared with the original input, not with the input
+    # cast to a wider integer type, which truncates (1.5 -> 1) or wraps
+    # (-1 -> 2**64 - 1) the same way the candidate does.
+    dataset = escdf.Dataset("ds", "integer_or_real_spec", "Lossy cast test")
+    setattr(dataset, property_name, value)
+
+    stored = getattr(dataset, property_name)
+    assert stored.datatype == expected_datatype
+    np.testing.assert_array_equal(stored[...], value)
