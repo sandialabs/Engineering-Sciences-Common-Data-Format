@@ -17,7 +17,7 @@ import h5py as h5
 import numpy as np
 
 from .backing import HDF5Location
-from .escdf_property import ESCDFProperty, RaggedArray
+from .escdf_property import ESCDFProperty, RaggedArray, _arrays_equal_with_nan
 from .model import SpecificationRegistry
 from .model.validation import validate_dataset_against_resolved_specification
 from .valid_names import is_valid_identifier, make_valid_identifier
@@ -166,34 +166,6 @@ def _suppress_candidate_cast_warnings():
         warnings.simplefilter("ignore", complex_warning)
         warnings.simplefilter("ignore", RuntimeWarning)
         yield
-
-
-def _arrays_equal_with_nan(first, second):
-    """
-    Return whether two arrays are equal, treating NaN as equal to NaN.
-
-    Complex values are compared by real and imaginary parts separately, so
-    a NaN in one part does not mask a difference in the other part.
-
-    Parameters
-    ----------
-    first : array-like
-        First array to compare.
-    second : array-like
-        Second array to compare.
-
-    Returns
-    -------
-    bool
-        ``True`` if the arrays have the same shape and equal values.
-    """
-    first = np.asarray(first)
-    second = np.asarray(second)
-    if np.iscomplexobj(first) or np.iscomplexobj(second):
-        return np.array_equal(
-            first.real, second.real, equal_nan=True
-        ) and np.array_equal(first.imag, second.imag, equal_nan=True)
-    return np.array_equal(first, second, equal_nan=True)
 
 
 def _input_rank(data):

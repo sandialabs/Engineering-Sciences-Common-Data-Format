@@ -60,3 +60,51 @@ def test_valid_storage_and_recall(data_type,data_shape,stride):
     for key in np.ndindex(*data.shape):
         np.testing.assert_array_equal(received_data[key],data[key])
     
+
+def _entries(ragged_array):
+    return [(entry.shape, entry.tolist()) for entry in ragged_array.flat]
+
+
+def test_scalar_entry_is_stored_as_length_one_entry():
+    whole = escdf.escdf_property.RaggedArray((2,), 'u8')
+    whole[...] = [[1, 2], 5]
+    assert _entries(whole) == [((2,), [1, 2]), ((1,), [5])]
+
+    single = escdf.escdf_property.RaggedArray((2,), 'u8')
+    single[0] = 5
+    assert _entries(single) == [((1,), [5]), ((0,), [])]
+
+
+@pytest.mark.parametrize('index, value', [
+    (Ellipsis, [[[1, 2], [3, 4]], [5]]),
+    (0, [[1, 2], [3, 4]]),
+    (Ellipsis, [[[1, 2], [3]], [5]]),
+    ])
+def test_multidimensional_entry_is_rejected(index, value):
+    # Entries are one-dimensional; they must not be silently flattened.
+    ragged = escdf.escdf_property.RaggedArray((2,), 'u8')
+    with pytest.raises(ValueError, match='one-dimensional'):
+        ragged[index] = value
+
+
+@pytest.mark.parametrize('index, value, expected', [
+    (Ellipsis, [[1.0, np.nan], [2.0]], [[1.0, np.nan], [2.0]]),
+    (0, [np.nan, 1.0], [[np.nan, 1.0], []]),
+    ])
+def test_nan_entries_are_accepted(index, value, expected):
+    ragged = escdf.escdf_property.RaggedArray((2,), 'f8')
+    ragged[index] = value
+    for entry, expected_entry in zip(ragged.flat, expected):
+        np.testing.assert_array_equal(entry, expected_entry)
+
+
+def test_complex_nan_entry_does_not_hide_precision_loss():
+    ragged = escdf.escdf_property.RaggedArray((1,), 'c8')
+    with pytest.raises(ValueError):
+        ragged[...] = [[complex(0.1, np.nan)]]
+
+
+def test_dataset_rejects_multidimensional_ragged_entry():
+    dataset = escdf.Dataset('g', 'geometry', 'Ragged entry test')
+    with pytest.raises(ValueError):
+        dataset.line_connection = [[[1, 2], [3, 4]], [5]]

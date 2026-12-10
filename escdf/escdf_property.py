@@ -18,6 +18,34 @@ from .backing import HDF5Location
 VERBOSE = False
 
 
+def _arrays_equal_with_nan(first, second):
+    """
+    Return whether two arrays are equal, treating NaN as equal to NaN.
+
+    Complex values are compared by real and imaginary parts separately, so
+    a NaN in one part does not mask a difference in the other part.
+
+    Parameters
+    ----------
+    first : array-like
+        First array to compare.
+    second : array-like
+        Second array to compare.
+
+    Returns
+    -------
+    bool
+        ``True`` if the arrays have the same shape and equal values.
+    """
+    first = np.asarray(first)
+    second = np.asarray(second)
+    if np.iscomplexobj(first) or np.iscomplexobj(second):
+        return np.array_equal(
+            first.real, second.real, equal_nan=True
+        ) and np.array_equal(first.imag, second.imag, equal_nan=True)
+    return np.array_equal(first, second, equal_nan=True)
+
+
 class ESCDFProperty:
     """
     Typed ESCDF dataset property.
@@ -779,7 +807,12 @@ class RaggedArray(np.ndarray):
         ------
         ValueError
             If any assigned value cannot be safely converted to the ragged
-            array's declared datatype.
+            array's declared datatype, or if any entry is not
+            one-dimensional.
+
+        Notes
+        -----
+        A scalar entry is stored as a length-1 entry.
         """
         # First see if when we do the indexing if we get to the lower level
         # arrays or if we instead are still in the object array space
@@ -809,7 +842,9 @@ class RaggedArray(np.ndarray):
                 # already in the right format for us to use
                 value_obj = np.ndarray(value.shape, dtype="object")
                 for key, array in np.ndenumerate(value):
-                    value_obj[key] = np.asarray(array)
+                    value_obj[key] = array
+            for key, entry in np.ndenumerate(value_obj):
+                value_obj[key] = self._as_entry(entry)
             # Now we need to go through and check whether or not we can actually
             # convert the types of the arrays
             _check_casting_many_items = np.vectorize(
@@ -817,10 +852,10 @@ class RaggedArray(np.ndarray):
             )
             casting_success = _check_casting_many_items(value_obj).astype(bool)
             if np.all(casting_success):
-                _ravel_many_items = np.vectorize(
-                    lambda x: np.ravel(x).astype(self._valid_dtype), otypes=[object]
+                _cast_many_items = np.vectorize(
+                    lambda x: x.astype(self._valid_dtype), otypes=[object]
                 )
-                assignment = _ravel_many_items(value_obj)
+                assignment = _cast_many_items(value_obj)
                 super(RaggedArray, self).__setitem__(index, assignment)
             else:
                 raise ValueError(
@@ -839,7 +874,7 @@ class RaggedArray(np.ndarray):
                         "If assigning to a specific item, it must be a standard array or a scalar object array containing a single standard array."
                     )
                 value = np.atleast_1d(value)[0]
-            value = np.asarray(value)
+            value = self._as_entry(value)
             if self._check_casting_single_item(value):
                 super(RaggedArray, self).__setitem__(
                     index, value.astype(self._valid_dtype)
@@ -851,10 +886,52 @@ class RaggedArray(np.ndarray):
                     )
                 )
 
+    @staticmethod
+    def _as_entry(item):
+        """
+        Return a ragged array entry as a one-dimensional array.
+
+        Parameters
+        ----------
+        item : array-like
+            Entry value. A scalar is treated as a length-1 entry.
+
+        Returns
+        -------
+        numpy.ndarray
+            One-dimensional entry array.
+
+        Raises
+        ------
+        ValueError
+            If the entry has more than one dimension or contains nested
+            sequences.
+        """
+        try:
+            entry = np.asarray(item)
+        except ValueError as error:
+            raise ValueError(
+                "Each ragged array entry must be a one-dimensional array, but "
+                "an entry containing nested sequences was supplied."
+            ) from error
+        if entry.dtype == "object" and any(np.ndim(x) != 0 for x in entry.flat):
+            raise ValueError(
+                "Each ragged array entry must be a one-dimensional array, but "
+                "an entry containing nested sequences was supplied."
+            )
+        if entry.ndim == 0:
+            return entry.reshape(1)
+        if entry.ndim > 1:
+            raise ValueError(
+                "Each ragged array entry must be one-dimensional, but an entry "
+                f"with shape {entry.shape} was supplied."
+            )
+        return entry
+
     def _check_casting_single_item(self, item):
         item_array = np.asarray(item)
         item_to_valid = item_array.astype(self._valid_dtype)
-        return np.array_equal(item_array, item_to_valid)
+        return _arrays_equal_with_nan(item_array, item_to_valid)
 
 
 class StringArray(np.ndarray):
