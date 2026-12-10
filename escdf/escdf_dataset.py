@@ -196,6 +196,34 @@ def _arrays_equal_with_nan(first, second):
     return np.array_equal(first, second, equal_nan=True)
 
 
+def _input_rank(data):
+    """
+    Return the number of dimensions of array-like input data.
+
+    Parameters
+    ----------
+    data : array-like
+        Input data, which may be ragged.
+
+    Returns
+    -------
+    int or None
+        Number of dimensions, counting only the outer dimensions of ragged
+        input, or ``None`` if the rank cannot be determined.
+    """
+    shape = getattr(data, "shape", None)
+    if shape is not None:
+        return len(shape)
+    try:
+        return np.ndim(data)
+    except ValueError:
+        # Ragged nested sequences cannot form a regular array.
+        try:
+            return np.array(data, dtype=object).ndim
+        except ValueError:
+            return None
+
+
 # Initialize packaged defaults at import time to preserve existing behavior.
 _get_specification_registry(force_reload=True)
 
@@ -854,7 +882,16 @@ class ESCDFDataset:
                     name
                 )
             )
-        min_index = np.argmin(type_scores)
+        # NumPy input carries an explicit rank, so prefer candidates whose
+        # rank matches it. A size-1 array can otherwise be accepted by a
+        # scalar definition, leaving the choice to specification order.
+        input_rank = _input_rank(data)
+        candidate_indices = [
+            index
+            for index, prop in enumerate(all_properties)
+            if len(prop.shape) == input_rank
+        ] or list(range(len(all_properties)))
+        min_index = min(candidate_indices, key=lambda index: type_scores[index])
         return all_properties[min_index]
 
     @staticmethod

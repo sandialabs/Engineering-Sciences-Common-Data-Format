@@ -925,3 +925,51 @@ def test_choosing_candidate_datatype_accepts_nan_values(
 
     assert dataset.value.datatype == expected_datatype
     np.testing.assert_array_equal(dataset.value[...], value)
+
+
+@pytest.fixture
+def scalar_first_specification(tmp_path):
+    # Scalar definitions are listed before one-dimensional definitions so
+    # that specification order alone would select the scalar definition.
+    spec_dir = tmp_path / "rank_specs"
+    spec_dir.mkdir()
+    (spec_dir / "scalar_first_spec.txt").write_text(
+        "scalar_first_spec - v0.1.0\n"
+        "--------------------------\n"
+        "extends: activity_result\n"
+        "\n"
+        "properties\n"
+        "----------\n"
+        "number - f8 - scalar - or:number:single_number\n"
+        "number - f8 - num_values - or:number:multiple_numbers\n"
+        "label - str - scalar - or:label:single_label\n"
+        "label - str - num_values - or:label:multiple_labels\n",
+        encoding="utf-8",
+    )
+    escdf.reload_specification_cache()
+    escdf.load_specification_directory(str(spec_dir))
+    yield
+    escdf.reload_specification_cache()
+
+
+@pytest.mark.parametrize(
+    "property_name, value, expected_shape",
+    [
+        ("number", 2.0, ()),
+        ("number", np.float64(2.0), ()),
+        ("number", [2.0], (1,)),
+        ("number", np.array([2.0, 3.0]), (2,)),
+        ("label", "V", ()),
+        ("label", ["V"], (1,)),
+        ("label", ["V", "A"], (2,)),
+    ],
+)
+def test_choosing_candidate_prefers_definition_matching_input_rank(
+    scalar_first_specification, property_name, value, expected_shape
+):
+    dataset = escdf.Dataset("ds", "scalar_first_spec", "Input rank test")
+    setattr(dataset, property_name, value)
+
+    stored = getattr(dataset, property_name)
+    assert tuple(stored.shape) == expected_shape
+    assert np.array_equal(np.asarray(stored[...], dtype=object), np.asarray(value, dtype=object))
