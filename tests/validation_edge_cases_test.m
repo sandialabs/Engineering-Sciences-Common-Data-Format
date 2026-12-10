@@ -506,7 +506,7 @@ classdef validation_edge_cases_test < matlab.unittest.TestCase
 
             didError = false;
             try
-                ds.y = [4.0 5.0 6.0];
+                ds.y = [4.0 5.0 6.0; 7.0 8.0 9.0];
             catch
                 didError = true;
             end

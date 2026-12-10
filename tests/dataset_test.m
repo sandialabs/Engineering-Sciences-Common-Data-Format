@@ -841,6 +841,50 @@ classdef dataset_test < matlab.unittest.TestCase
             end
         end
 
+        function test_one_dimensional_property_accepts_row_vectors(testCase)
+            % Row-vector input to a one-dimensional property is stored as a
+            % column vector, for both single- and multiple-datatype
+            % properties and for cell arrays.
+            cases = {
+                'vector', 'value', [1.0 2.0 3.0];
+                'mode', 'frequency', [10.0 20.0 30.0];
+                'mode', 'dof_name', {'1X+', '2Y+'};
+                'geometry', 'line_connection', {uint64([1 2]), uint64([2 3 4])};
+                };
+            for i = 1:size(cases, 1)
+                dataset_type = cases{i, 1};
+                property_name = cases{i, 2};
+                value = cases{i, 3};
+                ds = escdf_dataset('ds', dataset_type, 'Row vector test');
+                ds.(property_name) = value;
+
+                stored = ds.(property_name).get_data();
+                if isnumeric(stored)
+                    % Datatype selection may store doubles as single.
+                    stored = double(stored);
+                end
+                testCase.verifyEqual(stored, value(:), ...
+                    sprintf('Unexpected stored data for %s.%s', dataset_type, property_name));
+            end
+        end
+
+        function test_two_dimensional_property_keeps_row_vector_shape(testCase)
+            ds = escdf_dataset('ds', 'matrix', 'Row matrix test');
+            ds.value = [1.0 2.0 3.0];
+
+            testCase.verifyEqual(double(ds.value.get_data()), [1.0 2.0 3.0]);
+        end
+
+        function test_row_vector_prefers_definition_accepting_it_as_given(testCase)
+            % A row vector is only reshaped to a column when no definition
+            % accepts it as given, so a row abscissa keeps its 1 x n layout.
+            ds = escdf_dataset('ds', 'data', 'Row abscissa test');
+            ds.abscissa = [0.0 0.5 1.0];
+
+            testCase.verifyEqual(ds.abscissa.get_size(), [1 3]);
+            testCase.verifyEqual(double(ds.abscissa.get_data()), [0.0 0.5 1.0]);
+        end
+
     end
 
 end

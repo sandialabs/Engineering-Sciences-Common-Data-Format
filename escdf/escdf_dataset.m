@@ -1384,6 +1384,17 @@ classdef escdf_dataset < handle & dynamicprops
             end
 
             if isempty(all_properties)
+                % One-dimensional properties are stored as column vectors. If
+                % no definition accepted a row vector as given, it can only
+                % be intended as a one-dimensional property, so retry the
+                % one-dimensional definitions with the data as a column.
+                is_one_dimensional = arrayfun(@(definition) length(definition.shape) == 1, ...
+                    acceptable_property_definitions);
+                if isrow(array) && ~isscalar(array) && any(is_one_dimensional)
+                    property = escdf_dataset.build_property_from_array(name, ...
+                        acceptable_property_definitions(is_one_dimensional), array(:));
+                    return
+                end
                 error(['Could not build a escdf_property ',name,' to match the requested specifications.'])
             end
 
