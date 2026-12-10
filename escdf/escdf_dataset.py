@@ -7,6 +7,7 @@ metadata and activity-result datasets in memory and on disk according to
 the ESCDF specification files.
 """
 
+import contextlib
 import os
 import re
 import warnings
@@ -148,6 +149,23 @@ def _get_candidate_property_definitions(dataset_type: str, property_name: str):
     """
     resolved_specification = _get_resolved_specification(dataset_type)
     return list(resolved_specification.properties_by_name.get(property_name, []))
+
+
+@contextlib.contextmanager
+def _suppress_candidate_cast_warnings():
+    """
+    Suppress NumPy casting warnings raised while trying candidate datatypes.
+
+    Lossy candidate casts (e.g. complex to real, or overflow to a smaller
+    float) are expected while choosing a datatype and are rejected by the
+    subsequent accuracy check, so their warnings would only mislead users.
+    """
+    # np.exceptions was added in NumPy 1.25; older versions expose it on np.
+    complex_warning = getattr(np, "exceptions", np).ComplexWarning
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", complex_warning)
+        warnings.simplefilter("ignore", RuntimeWarning)
+        yield
 
 
 # Initialize packaged defaults at import time to preserve existing behavior.
@@ -769,7 +787,8 @@ class ESCDFDataset:
                 name, property_definition.datatype, sizes, ragged=is_ragged
             )
             try:
-                prop[...] = candidate_data
+                with _suppress_candidate_cast_warnings():
+                    prop[...] = candidate_data
             except Exception:
                 if VERBOSE:
                     print("Could not assign data to property.")
@@ -779,7 +798,8 @@ class ESCDFDataset:
                 check_against_array = RaggedArray(
                     sizes, check_against[property_definition.datatype]
                 )
-                check_against_array[...] = candidate_data
+                with _suppress_candidate_cast_warnings():
+                    check_against_array[...] = candidate_data
                 is_equal = True
                 for key, value in np.ndenumerate(check_against_array):
                     if np.any(prop[key] != value):
@@ -789,7 +809,8 @@ class ESCDFDataset:
                 check_against_array = np.ndarray(
                     sizes, dtype=check_against[property_definition.datatype]
                 )
-                check_against_array[...] = candidate_data
+                with _suppress_candidate_cast_warnings():
+                    check_against_array[...] = candidate_data
                 is_equal = np.all(check_against_array == prop[...])
             else:
                 is_equal = True

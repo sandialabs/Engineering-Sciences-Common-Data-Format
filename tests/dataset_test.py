@@ -2,6 +2,7 @@ import sys
 
 sys.path.insert(0, "..")
 import pytest
+import warnings
 import os
 import h5py
 
@@ -875,3 +876,28 @@ def test_dataset_needs_realization_after_logical_rename(tmp_path, monkeypatch):
 
     with h5py.File(file_path, "r") as h5_file:
         assert renamed.needs_realization(h5_file)
+
+
+@pytest.mark.parametrize(
+    "dataset_type, value, expected_datatype",
+    [
+        ("scalar", np.complex128(1.5 - 2.25j), "c8"),
+        ("scalar", np.complex128(0.1 + 0.2j), "c16"),
+        ("vector", np.array([1.0 + 2.0j, -3.0j]), "c8"),
+        ("scalar", np.float64(1e300), "f8"),
+    ],
+)
+def test_choosing_candidate_datatype_emits_no_cast_warnings(
+    dataset_type, value, expected_datatype
+):
+    # Trying lossy candidate datatypes (e.g. complex to f4) must not leak
+    # NumPy casting warnings to the user. Warnings are recorded rather than
+    # raised, since the candidate loop treats exceptions as rejected casts.
+    dataset = escdf.Dataset("ds", dataset_type, "Candidate datatype test")
+    with warnings.catch_warnings(record=True) as record:
+        warnings.simplefilter("always")
+        dataset.value = value
+
+    assert [str(w.message) for w in record] == []
+    assert dataset.value.datatype == expected_datatype
+    np.testing.assert_array_equal(dataset.value[...], value)
