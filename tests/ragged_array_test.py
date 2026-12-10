@@ -108,3 +108,44 @@ def test_dataset_rejects_multidimensional_ragged_entry():
     dataset = escdf.Dataset('g', 'geometry', 'Ragged entry test')
     with pytest.raises(ValueError):
         dataset.line_connection = [[[1, 2], [3, 4]], [5]]
+
+
+@pytest.mark.parametrize('shape, index, value, expected', [
+    ((3,), Ellipsis, [1, 2, 3], [[1], [2], [3]]),
+    ((3,), Ellipsis, [[1, 2], [3], [4, 5, 6]], [[1, 2], [3], [4, 5, 6]]),
+    ((2,), Ellipsis, [[1, 2], [3, 4]], [[1, 2], [3, 4]]),
+    ((2, 2), Ellipsis, [[1, 2], [3, 4]], [[1], [2], [3], [4]]),
+    ((2, 2), Ellipsis, np.arange(8).reshape(2, 2, 2), [[0, 1], [2, 3], [4, 5], [6, 7]]),
+    ((4,), slice(1, 3), [7, 8], [[], [7], [8], []]),
+    ((4,), slice(1, 3), [[1, 2], [3]], [[], [1, 2], [3], []]),
+    ])
+def test_whole_array_assignment_supplies_one_entry_per_element(shape, index, value, expected):
+    ragged = escdf.escdf_property.RaggedArray(shape, 'u8')
+    ragged[index] = value
+    assert [entry.tolist() for entry in ragged.flat] == expected
+
+
+@pytest.mark.parametrize('shape, index, value', [
+    ((3,), Ellipsis, [1, 2]),
+    ((2,), Ellipsis, [[1, 2, 3]]),
+    ((2, 2), Ellipsis, [[1, 2], [3]]),
+    ((3,), Ellipsis, 5),
+    ((4,), slice(1, 3), [7, 8, 9]),
+    ])
+def test_whole_array_assignment_does_not_broadcast_entries(shape, index, value):
+    # An entry must never be silently copied into several elements.
+    ragged = escdf.escdf_property.RaggedArray(shape, 'u8')
+    with pytest.raises(ValueError, match='one entry per'):
+        ragged[index] = value
+
+
+def test_dataset_and_index_assignment_interpret_ragged_input_consistently():
+    dataset = escdf.Dataset('g', 'geometry', 'Ragged consistency test')
+    dataset.line_connection = [1, 2]
+    from_dataset = [entry.tolist() for entry in dataset.line_connection[...].flat]
+
+    dataset.line_connection[...] = [3, 4]
+    from_index = [entry.tolist() for entry in dataset.line_connection[...].flat]
+
+    assert from_dataset == [[1], [2]]
+    assert from_index == [[3], [4]]

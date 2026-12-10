@@ -807,12 +807,16 @@ class RaggedArray(np.ndarray):
         ------
         ValueError
             If any assigned value cannot be safely converted to the ragged
-            array's declared datatype, or if any entry is not
-            one-dimensional.
+            array's declared datatype, if any entry is not one-dimensional,
+            or if the value does not supply exactly one entry per indexed
+            element.
 
         Notes
         -----
-        A scalar entry is stored as a length-1 entry.
+        A scalar entry is stored as a length-1 entry. Entries are never
+        broadcast across elements: the value must either have the indexed
+        shape, with one entry per element, or be rectangular with one extra
+        trailing dimension, with one row per element.
         """
         # First see if when we do the indexing if we get to the lower level
         # arrays or if we instead are still in the object array space
@@ -829,20 +833,27 @@ class RaggedArray(np.ndarray):
                     # In this case, the data was inhomogeneous, so numpy didn't
                     # create an array for us.
                     value = np.asarray(value, dtype="object")
-            if value.dtype != "object":
-                # If it is a numpy array with dtype != object, then we will try to
-                # create an object array from it with the last dimension inside the
-                # object array
-                array_shape = value.shape
-                value_obj = np.ndarray(array_shape[:-1], dtype="object")
-                for key in np.ndindex(*array_shape[:-1]):
+            # The value must supply exactly one entry per indexed element, so
+            # an entry is never broadcast across elements. Either each element
+            # of the value is an entry, or the value is rectangular and each
+            # row along its last dimension is an entry.
+            target_shape = self[index].shape
+            if value.shape == target_shape:
+                value_obj = np.ndarray(target_shape, dtype="object")
+                for key, entry in np.ndenumerate(value):
+                    value_obj[key] = entry
+            elif value.ndim == len(target_shape) + 1 and value.shape[:-1] == target_shape:
+                value_obj = np.ndarray(target_shape, dtype="object")
+                for key in np.ndindex(*target_shape):
                     value_obj[key] = value[key]
-            elif value.dtype == "object":
-                # If it is already a numpy array with dtype == object, then it is
-                # already in the right format for us to use
-                value_obj = np.ndarray(value.shape, dtype="object")
-                for key, array in np.ndenumerate(value):
-                    value_obj[key] = array
+            else:
+                row_shape = "(" + ", ".join([str(size) for size in target_shape] + ["n"]) + ")"
+                raise ValueError(
+                    f"Cannot assign data with shape {value.shape} to ragged array "
+                    f"elements with shape {target_shape}. Supply one entry per "
+                    f"element (shape {target_shape}) or a rectangular array with "
+                    f"one row of length n per element (shape {row_shape})."
+                )
             for key, entry in np.ndenumerate(value_obj):
                 value_obj[key] = self._as_entry(entry)
             # Now we need to go through and check whether or not we can actually
