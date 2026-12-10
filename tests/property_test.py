@@ -3,6 +3,7 @@ import sys
 sys.path.insert(0, "..")
 import os
 import string
+import warnings
 
 import h5py
 import numpy as np
@@ -568,3 +569,112 @@ def test_scalar_string_property_rejects_list_of_strings():
 
     with pytest.raises(ValueError):
         dataset.unit = ["V", "A"]
+
+
+@pytest.mark.parametrize(
+    "datatype, value",
+    [
+        ("u1", 3.0),
+        ("u1", np.array([0, 255], dtype=np.int64)),
+        ("u1", np.array([True, False])),
+        ("i1", np.array([-128.0, 127.0])),
+        ("u8", np.array([2**64 - 1], dtype=np.uint64)),
+        ("i8", np.array([2**63 - 1], dtype=np.uint64)),
+        ("f4", np.array([1.5, np.nan, np.inf])),
+        ("f8", np.array([2**53], dtype=np.int64)),
+        ("c8", np.array([1.5 - 2.25j, complex(np.nan, 1.0)])),
+        ("f8", np.array([1.0 + 0.0j])),
+    ],
+)
+def test_exact_assignment_emits_no_lossy_conversion_warning(datatype, value):
+    prop = escdf.Property("p", datatype, np.shape(value))
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        prop[...] = value
+
+    np.testing.assert_array_equal(prop[...], value)
+
+
+@pytest.mark.parametrize(
+    "datatype, value, expected",
+    [
+        ("u1", 1.5, 1),
+        ("u1", -0.5, 0),
+        ("u1", 255.999, 255),
+        ("i4", np.array([2.0, -2.7]), [2, -2]),
+        ("u1", 1.0 + 2.0j, 1),
+        ("f4", 0.1, np.float32(0.1)),
+        ("f8", np.array([1.0 + 2.0j]), [1.0]),
+        ("f8", np.array([2**53 + 1], dtype=np.int64), [2.0**53]),
+        ("c8", 0.1 + 0.2j, np.complex64(0.1 + 0.2j)),
+    ],
+)
+def test_lossy_assignment_warns_and_stores_converted_values(
+    datatype, value, expected
+):
+    prop = escdf.Property("p", datatype, np.shape(value))
+
+    with pytest.warns(escdf.LossyConversionWarning, match="property p"):
+        prop[...] = value
+
+    np.testing.assert_array_equal(prop[...], expected)
+
+
+@pytest.mark.parametrize(
+    "datatype, value, message",
+    [
+        ("u1", np.int64(300), "from 0 to 255"),
+        ("u1", np.array([1, -1], dtype=np.int64), "from 0 to 255"),
+        ("i1", 128.0, "from -128 to 127"),
+        ("u8", 2.0**64, None),
+        ("i8", 2.0**63, None),
+        ("i8", np.array([2**63], dtype=np.uint64), None),
+        ("u1", np.nan, "NaN or infinite"),
+        ("i4", np.array([1.0, -np.inf]), "NaN or infinite"),
+        ("u1", complex(np.nan, 0.0), "NaN or infinite"),
+    ],
+)
+def test_out_of_range_or_non_finite_integer_assignment_raises(
+    datatype, value, message
+):
+    # Out-of-range and non-finite values have no meaningful integer
+    # representation (NumPy would wrap them), so they are rejected and the
+    # stored data is left unchanged.
+    prop = escdf.Property("p", datatype, np.shape(value))
+    prop[...] = np.zeros(np.shape(value))
+
+    with pytest.raises(ValueError, match=message):
+        prop[...] = value
+
+    np.testing.assert_array_equal(prop[...], np.zeros(np.shape(value)))
+
+
+def test_lossy_assignment_writing_through_to_hdf5_warns(tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        escdf.ESCDF,
+        "get_or_prompt_attribution_name",
+        staticmethod(lambda **kwargs: "unit_test_user"),
+    )
+
+    file_path = tmp_path / "lossy_write_through.h5"
+
+    f = escdf.ESCDF()
+    md = escdf.Dataset("meta1", "scalar", "Scalar metadata")
+    md.value = 2.0
+    md.unit = "g"
+    f.add_metadata(md)
+    f.write_to_disk(str(file_path))
+
+    loaded = escdf.ESCDF.load(str(file_path), readonly=False)
+    loaded_md = loaded.metadata["meta1"]
+
+    assert loaded_md.value.datatype == "f4"
+    assert loaded_md.value.can_write_through_current_hdf5_backing()
+
+    with pytest.warns(escdf.LossyConversionWarning, match="property value"):
+        loaded_md.value[...] = 0.1
+
+    assert not loaded_md.value.in_memory
+    with h5py.File(file_path, "r") as h5_file:
+        assert h5_file["meta1"]["value"][()] == np.float32(0.1)

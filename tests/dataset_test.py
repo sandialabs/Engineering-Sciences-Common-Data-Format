@@ -993,7 +993,8 @@ def integer_or_real_specification(tmp_path):
         "counts - u1 - num_values - or:counts:small_integers\n"
         "counts - f8 - num_values - or:counts:real_numbers\n"
         "offset - u8 - scalar - or:offset:unsigned_offset\n"
-        "offset - i8 - scalar - or:offset:signed_offset\n",
+        "offset - i8 - scalar - or:offset:signed_offset\n"
+        "only_count - u1 - scalar\n",
         encoding="utf-8",
     )
     escdf.reload_specification_cache()
@@ -1026,3 +1027,47 @@ def test_choosing_candidate_rejects_lossy_integer_casts(
     stored = getattr(dataset, property_name)
     assert stored.datatype == expected_datatype
     np.testing.assert_array_equal(stored[...], value)
+
+
+def test_lossy_assignment_to_single_definition_property_warns(
+    integer_or_real_specification,
+):
+    # With only one definition there is no lossless alternative, so the
+    # converted value is stored and the user is warned.
+    dataset = escdf.Dataset("ds", "integer_or_real_spec", "Lossy cast test")
+
+    with pytest.warns(escdf.LossyConversionWarning, match="1.5 was stored as 1"):
+        dataset.only_count = 1.5
+
+    assert dataset.only_count.datatype == "u1"
+    assert dataset.only_count[...] == 1
+
+
+def test_choosing_candidate_does_not_warn_when_a_lossless_definition_exists(
+    integer_or_real_specification,
+):
+    dataset = escdf.Dataset("ds", "integer_or_real_spec", "Lossy cast test")
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        dataset.count = 1.5
+
+    assert dataset.count.datatype == "f8"
+
+
+@pytest.mark.parametrize(
+    "value, message",
+    [
+        (np.int64(300), "from 0 to 255"),
+        (np.nan, "NaN or infinite"),
+    ],
+)
+def test_out_of_range_assignment_to_single_definition_property_reports_cause(
+    integer_or_real_specification, value, message
+):
+    dataset = escdf.Dataset("ds", "integer_or_real_spec", "Lossy cast test")
+
+    with pytest.raises(ValueError, match="Could not build") as error:
+        dataset.only_count = value
+
+    assert message in str(error.value.__cause__)

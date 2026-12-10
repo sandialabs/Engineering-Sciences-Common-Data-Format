@@ -17,7 +17,12 @@ import h5py as h5
 import numpy as np
 
 from .backing import HDF5Location
-from .escdf_property import ESCDFProperty, RaggedArray, _arrays_equal_with_nan
+from .escdf_property import (
+    ESCDFLossyConversionWarning,
+    ESCDFProperty,
+    RaggedArray,
+    _arrays_equal_with_nan,
+)
 from .model import SpecificationRegistry
 from .model.validation import validate_dataset_against_resolved_specification
 from .valid_names import is_valid_identifier, make_valid_identifier
@@ -763,6 +768,10 @@ class ESCDFDataset:
         all_properties = []
         # We will prefer smaller datatypes
         type_scores = []
+        # Lossy-conversion warnings for each accepted property, issued only
+        # for the property that is returned.
+        all_lossy_warnings = []
+        last_error = None
         for property_definition in acceptable_property_definitions:
             is_ragged = property_definition.variable_length
             if is_ragged:
@@ -815,12 +824,21 @@ class ESCDFDataset:
                 name, property_definition.datatype, sizes, ragged=is_ragged
             )
             try:
-                with _suppress_candidate_cast_warnings():
+                with _suppress_candidate_cast_warnings(), warnings.catch_warnings(
+                    record=True
+                ) as recorded_warnings:
+                    warnings.simplefilter("always", ESCDFLossyConversionWarning)
                     prop[...] = candidate_data
-            except Exception:
+            except Exception as error:
+                last_error = error
                 if VERBOSE:
                     print("Could not assign data to property.")
                 continue
+            lossy_warnings = [
+                recorded
+                for recorded in recorded_warnings
+                if issubclass(recorded.category, ESCDFLossyConversionWarning)
+            ]
             # Check and see if we maintained accuracy with the casting
             if is_ragged and (property_definition.datatype in check_against):
                 check_against_array = RaggedArray(
@@ -833,19 +851,14 @@ class ESCDFDataset:
                     if not _arrays_equal_with_nan(prop[key], value):
                         is_equal = False
                         break
-            elif property_definition.datatype in check_against:
-                # Compare against the input in its own datatype. Casting it to
-                # a wider type first (e.g. u8) would truncate or wrap it the
-                # same way as the candidate and hide the loss (1.5 -> 1).
-                input_array = np.asarray(candidate_data)
-                check_against_array = np.ndarray(sizes, dtype=input_array.dtype)
-                check_against_array[...] = input_array
-                is_equal = _arrays_equal_with_nan(check_against_array, prop[...])
             else:
-                is_equal = True
+                is_equal = not lossy_warnings
 
+            # A lossy conversion is kept only if no other definition exists,
+            # in which case the user is warned when it is returned.
             if is_equal or len(acceptable_property_definitions) == 1:
                 all_properties.append(prop)
+                all_lossy_warnings.append(lossy_warnings)
                 type_scores.append(
                     preferred_type_order.index(property_definition.datatype)
                 )
@@ -854,7 +867,7 @@ class ESCDFDataset:
                 "Could not build a Property object {:} to match the requested specifications.".format(
                     name
                 )
-            )
+            ) from last_error
         # NumPy input carries an explicit rank, so prefer candidates whose
         # rank matches it. A size-1 array can otherwise be accepted by a
         # scalar definition, leaving the choice to specification order.
@@ -865,6 +878,8 @@ class ESCDFDataset:
             if len(prop.shape) == input_rank
         ] or list(range(len(all_properties)))
         min_index = min(candidate_indices, key=lambda index: type_scores[index])
+        for recorded in all_lossy_warnings[min_index]:
+            warnings.warn(recorded.message, stacklevel=3)
         return all_properties[min_index]
 
     @staticmethod

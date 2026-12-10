@@ -6,7 +6,10 @@ This package provides Python classes for constructing, validating,
 reading, and writing ESCDF datasets and files.
 """
 
-from .escdf_property import ESCDFProperty as Property
+from .escdf_property import (
+    ESCDFProperty as Property,
+    ESCDFLossyConversionWarning as LossyConversionWarning,
+)
 from .escdf_dataset import (
     ESCDFDataset as Dataset,
     ESCDFDatasetArray as DatasetArray,

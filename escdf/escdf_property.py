@@ -46,6 +46,119 @@ def _arrays_equal_with_nan(first, second):
     return np.array_equal(first, second, equal_nan=True)
 
 
+class ESCDFLossyConversionWarning(UserWarning):
+    """
+    Warning issued when assigned data cannot be stored exactly in a
+    property's datatype, so the stored values differ from those assigned.
+    """
+
+
+NUMERIC_DATATYPES = ("u1", "u2", "u4", "u8", "i1", "i2", "i4", "i8",
+                     "f4", "f8", "c8", "c16")
+
+
+def _convert_for_storage(name, value, datatype):
+    """
+    Convert assigned data to a numeric property datatype.
+
+    Parameters
+    ----------
+    name : str
+        Property name, used in messages.
+    value : array-like
+        Assigned data.
+    datatype : str
+        Numeric ESCDF datatype of the property.
+
+    Returns
+    -------
+    numpy.ndarray or object
+        The data converted to ``datatype``, or ``value`` unchanged if it is
+        not numeric, so that the assignment itself reports the problem.
+
+    Raises
+    ------
+    ValueError
+        If an integer datatype is assigned NaN, infinite, or out-of-range
+        values, which have no meaningful integer representation.
+
+    Warns
+    -----
+    ESCDFLossyConversionWarning
+        If the converted values differ from the assigned values, e.g. a
+        fractional value stored in an integer datatype, a nonzero imaginary
+        part dropped, or precision lost in a smaller floating-point type.
+    """
+    value_array = np.asarray(value)
+    if value_array.dtype.kind not in "biufc":
+        return value
+    target = np.dtype(datatype)
+    if target.kind in "iu" and value_array.dtype.kind in "fc":
+        real_part = value_array.real
+        if not np.all(np.isfinite(real_part)):
+            raise ValueError(
+                f"Cannot store NaN or infinite values in property {name} "
+                f"with integer datatype {datatype}."
+            )
+        # Conversion truncates toward zero, so a value is in range if its
+        # truncation is. The upper bound is compared as max + 1, which is
+        # exactly representable as a float where max itself may not be.
+        truncated = np.trunc(real_part)
+        info = np.iinfo(target)
+        out_of_range = (truncated < float(info.min)) | (
+            truncated >= float(info.max) + 1
+        )
+    elif target.kind in "iu" and value_array.dtype.kind in "iu":
+        info = np.iinfo(target)
+        out_of_range = (value_array < info.min) | (value_array > info.max)
+    else:
+        out_of_range = np.zeros(value_array.shape, dtype=bool)
+    if np.any(out_of_range):
+        example = value_array[out_of_range].flat[0]
+        raise ValueError(
+            f"Cannot store value {example} in property {name} with datatype "
+            f"{datatype}, which holds values from {info.min} to {info.max}."
+        )
+    complex_warning = getattr(np, "exceptions", np).ComplexWarning
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", complex_warning)
+        warnings.simplefilter("ignore", RuntimeWarning)
+        converted = value_array.astype(target)
+        # Converting back to the assigned datatype detects any loss,
+        # including precision the assigned datatype can't distinguish
+        # when the two are compared directly (e.g. large i8 against f8).
+        round_trip = converted.astype(value_array.dtype)
+    differs = ~_elementwise_equal_with_nan(round_trip, value_array)
+    if np.any(differs):
+        index = np.argwhere(differs)[0] if differs.ndim else ()
+        warnings.warn(
+            f"Values assigned to property {name} could not be stored exactly "
+            f"as {datatype} (e.g. {value_array[tuple(index)]} was stored as "
+            f"{converted[tuple(index)]}).",
+            ESCDFLossyConversionWarning,
+            stacklevel=3,
+        )
+    return converted
+
+
+def _elementwise_equal_with_nan(first, second):
+    """
+    Return elementwise equality of two arrays, treating NaN as equal to NaN.
+
+    Complex values are compared by real and imaginary parts separately.
+    """
+    def part_equal(a, b):
+        return (a == b) | (np.isnan(a) & np.isnan(b))
+
+    if np.iscomplexobj(first) or np.iscomplexobj(second):
+        return part_equal(first.real, second.real) & part_equal(
+            first.imag, second.imag
+        )
+    if first.dtype.kind in "fc" or second.dtype.kind in "fc":
+        return part_equal(first, second)
+    return first == second
+
+
 class ESCDFProperty:
     """
     Typed ESCDF dataset property.
@@ -414,7 +527,21 @@ class ESCDFProperty:
             NumPy-style index, slice, or ``Ellipsis``.
         value : array-like
             Data to assign.
+
+        Raises
+        ------
+        ValueError
+            If an integer property is assigned NaN, infinite, or
+            out-of-range values.
+
+        Warns
+        -----
+        ESCDFLossyConversionWarning
+            If the assigned values cannot be stored exactly in the
+            property's datatype.
         """
+        if self.datatype in NUMERIC_DATATYPES and not self.ragged:
+            value = _convert_for_storage(self.name, value, self.datatype)
         if not self.in_memory:
             self._require_open_hdf5()
             if self.can_write_through_current_hdf5_backing():
