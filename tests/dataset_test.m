@@ -885,6 +885,72 @@ classdef dataset_test < matlab.unittest.TestCase
             testCase.verifyEqual(double(ds.abscissa.get_data()), [0.0 0.5 1.0]);
         end
 
+        function test_input_satisfying_definitions_of_different_rank_warns(testCase)
+            % MATLAB cannot distinguish a 1D vector from an n x 1 matrix or a
+            % scalar from a 1-element vector, so these assignments warn.
+            cases = {
+                'data', 'abscissa', [0.0; 0.5; 1.0], 1;
+                'data', 'ordinate_unit', {'V'}, 0;
+                'data_physics_sine_control_parameters', 'sweep_rate', 2.0, 0;
+                };
+            for i = 1:size(cases, 1)
+                ds = escdf_dataset('ds', cases{i, 1}, 'Ambiguous shape test');
+                property_name = cases{i, 2};
+                testCase.verifyWarning(@() set_property(ds, property_name, cases{i, 3}), ...
+                    'ESCDF:AmbiguousPropertyShape');
+                testCase.verifyEqual(length(ds.(property_name).get_size()), cases{i, 4}, ...
+                    sprintf('Unexpected selected rank for %s.%s', cases{i, 1}, property_name));
+            end
+
+            function set_property(dataset, property_name, value)
+                dataset.(property_name) = value;
+            end
+        end
+
+        function test_input_satisfying_definitions_of_one_rank_does_not_warn(testCase)
+            cases = {
+                'data', 'abscissa', [0.0 0.5 1.0];
+                'data', 'ordinate_unit', {'V'; 'A'};
+                'vector', 'value', [1.0; 2.0; 3.0];
+                'scalar', 'value', 2.0;
+                };
+            for i = 1:size(cases, 1)
+                ds = escdf_dataset('ds', cases{i, 1}, 'Unambiguous shape test');
+                property_name = cases{i, 2};
+                testCase.verifyWarningFree(@() set_property(ds, property_name, cases{i, 3}));
+            end
+
+            function set_property(dataset, property_name, value)
+                dataset.(property_name) = value;
+            end
+        end
+
+        function test_ambiguous_shape_warning_explains_explicit_assignment(testCase)
+            ds = escdf_dataset('ds', 'data', 'Ambiguous shape message test');
+            % evalc keeps the warning out of the test log; lastwarn still
+            % records it because the warning remains enabled.
+            lastwarn('', '');
+            evalc('ds.abscissa = [0.0; 0.5; 1.0];');
+            [message, identifier] = lastwarn();
+
+            testCase.verifyEqual(identifier, 'ESCDF:AmbiguousPropertyShape');
+
+            testCase.verifySubstring(message, 'assumed the 1D definition');
+            testCase.verifySubstring(message, ...
+                'property = escdf_property(''abscissa'', ''f4'', [3 1]);');
+
+            % Following the suggested commands selects the 2D definition
+            % without warning.
+            property = escdf_property('abscissa', 'f4', [3 1]);
+            property(:) = [0.0; 0.5; 1.0];
+            testCase.verifyWarningFree(@() set_abscissa(ds, property));
+            testCase.verifyEqual(ds.abscissa.get_size(), [3 1]);
+
+            function set_abscissa(dataset, value)
+                dataset.abscissa = value;
+            end
+        end
+
     end
 
 end

@@ -1326,6 +1326,7 @@ classdef escdf_dataset < handle & dynamicprops
                 'f4','f8','c8','c16','str','bytes'};
 
             all_properties = {};
+            accepted_definitions = {};
             dimension_scores = [];
             type_scores = [];
 
@@ -1378,6 +1379,7 @@ classdef escdf_dataset < handle & dynamicprops
                 % reject every candidate datatype.
                 if isequaln(property.get_data(), array) || (length(acceptable_property_definitions) == 1)
                     all_properties{end+1} = property; %#ok<AGROW>
+                    accepted_definitions{end+1} = property_definition; %#ok<AGROW>
                     dimension_scores(end+1) = length(property.get_size()); %#ok<AGROW>
                     type_scores(end+1) = find(strcmp(preferred_type_order, property.get_format())); %#ok<AGROW>
                 end
@@ -1400,6 +1402,93 @@ classdef escdf_dataset < handle & dynamicprops
 
             [~, min_index] = min(dimension_scores + type_scores * 10);
             property = all_properties{min_index};
+
+            escdf_dataset.warn_if_ambiguous_property_shape(name, all_properties, ...
+                accepted_definitions, dimension_scores, type_scores, min_index);
+        end
+
+        function warn_if_ambiguous_property_shape(name, all_properties, ...
+                accepted_definitions, dimension_scores, type_scores, selected_index)
+        % Warn when input data satisfied definitions with different ranks.
+        %
+        % MATLAB cannot distinguish, for example, a scalar from a 1-element
+        % vector or a 1D vector from an n x 1 matrix, so the selected
+        % definition may not be the one the user intended. The warning
+        % explains how to construct the alternative property explicitly.
+        %
+        % Parameters
+        % ----------
+        % name : char
+        %     Property name.
+        % all_properties : cell
+        %     Candidate escdf_property objects that accepted the data.
+        % accepted_definitions : cell
+        %     PropertyDefinition objects corresponding to all_properties.
+        % dimension_scores : double
+        %     Number of dimensions of each candidate property.
+        % type_scores : double
+        %     Datatype preference rank of each candidate property.
+        % selected_index : double
+        %     Index of the candidate that was selected.
+            selected_rank = dimension_scores(selected_index);
+            alternative_ranks = setdiff(unique(dimension_scores), selected_rank);
+            if isempty(alternative_ranks)
+                return
+            end
+
+            selected = all_properties{selected_index};
+            message = sprintf(['Input for property ''%s'' satisfied specification definitions ' ...
+                'with different numbers of dimensions. ESCDF has assumed the %s definition%s%s.'], ...
+                name, ...
+                escdf_dataset.describe_rank(selected_rank), ...
+                escdf_dataset.describe_choice(accepted_definitions{selected_index}), ...
+                escdf_dataset.describe_shape(selected.get_size()));
+
+            for rank = alternative_ranks(:)'
+                % Report the preferred datatype among candidates of this rank.
+                rank_indices = find(dimension_scores == rank);
+                [~, best] = min(type_scores(rank_indices));
+                alternative_index = rank_indices(best);
+                alternative = all_properties{alternative_index};
+                message = [message, sprintf(['\n\nIf the %s definition%s%s is ' ...
+                    'intended, assign the property explicitly with:\n' ...
+                    '    property = escdf_property(''%s'', ''%s'', %s);\n' ...
+                    '    property(:) = <your data>;\n' ...
+                    '    dataset.%s = property;'], ...
+                    escdf_dataset.describe_rank(rank), ...
+                    escdf_dataset.describe_choice(accepted_definitions{alternative_index}), ...
+                    escdf_dataset.describe_shape(alternative.get_size()), ...
+                    name, alternative.get_format(), mat2str(alternative.get_size()), name)]; %#ok<AGROW>
+            end
+
+            message = [message, sprintf(['\n\nTo disable this warning, run ' ...
+                'warning(''off'', ''ESCDF:AmbiguousPropertyShape'').'])];
+            warning('ESCDF:AmbiguousPropertyShape', '%s', message);
+        end
+
+        function out = describe_rank(rank)
+            if rank == 0
+                out = 'scalar';
+            else
+                out = sprintf('%dD', rank);
+            end
+        end
+
+        function out = describe_shape(shape)
+            if isempty(shape)
+                out = '';
+            else
+                out = sprintf(' with shape [%s]', strjoin(arrayfun(@num2str, shape, ...
+                    'UniformOutput', false), ' '));
+            end
+        end
+
+        function out = describe_choice(definition)
+            if isempty(definition.choice_group)
+                out = '';
+            else
+                out = sprintf(' (choice %s:%s)', definition.choice_group, definition.choice_branch);
+            end
         end
 
         function set_dynamic_prop(name,obj,val)
