@@ -17,12 +17,7 @@ import h5py as h5
 import numpy as np
 
 from .backing import HDF5Location
-from .escdf_property import (
-    ESCDFLossyConversionWarning,
-    ESCDFProperty,
-    RaggedArray,
-    _arrays_equal_with_nan,
-)
+from .escdf_property import ESCDFLossyConversionWarning, ESCDFProperty
 from .model import SpecificationRegistry
 from .model.validation import validate_dataset_against_resolved_specification
 from .valid_names import is_valid_identifier, make_valid_identifier
@@ -751,20 +746,6 @@ class ESCDFDataset:
             "str",
             "bytes",
         ]
-        check_against = {
-            "u1": "u8",
-            "u2": "u8",
-            "u4": "u8",
-            "u8": "u8",
-            "i1": "i8",
-            "i2": "i8",
-            "i4": "i8",
-            "i8": "i8",
-            "f4": "c16",
-            "f8": "c16",
-            "c8": "c16",
-            "c16": "c16",
-        }
         all_properties = []
         # We will prefer smaller datatypes
         type_scores = []
@@ -839,20 +820,8 @@ class ESCDFDataset:
                 for recorded in recorded_warnings
                 if issubclass(recorded.category, ESCDFLossyConversionWarning)
             ]
-            # Check and see if we maintained accuracy with the casting
-            if is_ragged and (property_definition.datatype in check_against):
-                check_against_array = RaggedArray(
-                    sizes, check_against[property_definition.datatype]
-                )
-                with _suppress_candidate_cast_warnings():
-                    check_against_array[...] = candidate_data
-                is_equal = True
-                for key, value in np.ndenumerate(check_against_array):
-                    if not _arrays_equal_with_nan(prop[key], value):
-                        is_equal = False
-                        break
-            else:
-                is_equal = not lossy_warnings
+            # Lossy candidates are rejected in favor of an exact one.
+            is_equal = not lossy_warnings
 
             # A lossy conversion is kept only if no other definition exists,
             # in which case the user is warned when it is returned.

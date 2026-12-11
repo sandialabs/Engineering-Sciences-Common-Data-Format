@@ -59,29 +59,10 @@ NUMERIC_DATATYPES = ("u1", "u2", "u4", "u8", "i1", "i2", "i4", "i8",
 
 def _convert_for_storage(name, value, datatype):
     """
-    Convert assigned data to a numeric property datatype.
+    Convert assigned data to a numeric property datatype, warning if the
+    stored values differ from those assigned.
 
-    Parameters
-    ----------
-    name : str
-        Property name, used in messages.
-    value : array-like
-        Assigned data.
-    datatype : str
-        Numeric ESCDF datatype of the property.
-
-    Returns
-    -------
-    numpy.ndarray or object
-        The data converted to ``datatype``, or ``value`` unchanged if it is
-        not numeric, so that the assignment itself reports the problem.
-
-    Raises
-    ------
-    ValueError
-        If an integer datatype is assigned NaN, infinite, or out-of-range
-        values, which have no meaningful integer representation, or if a
-        finite value is too large for a floating-point datatype.
+    See :func:`_convert_numeric` for the parameters and errors.
 
     Warns
     -----
@@ -90,15 +71,81 @@ def _convert_for_storage(name, value, datatype):
         fractional value stored in an integer datatype, a nonzero imaginary
         part dropped, or precision lost in a smaller floating-point type.
     """
+    converted, difference = _convert_numeric(name, value, datatype)
+    _warn_lossy_conversion(name, datatype, difference, stacklevel=3)
+    return converted
+
+
+def _warn_lossy_conversion(name, datatype, difference, stacklevel):
+    """
+    Issue an ESCDFLossyConversionWarning for a lossy conversion.
+
+    Parameters
+    ----------
+    name : str or None
+        Property name, used in the message.
+    datatype : str
+        Datatype the values were stored as.
+    difference : tuple or None
+        ``(assigned, stored)`` example of a changed value, or ``None`` if
+        the conversion was exact, in which case nothing is issued.
+    stacklevel : int
+        Stack level of the warning relative to the caller.
+    """
+    if difference is None:
+        return
+    assigned, stored = difference
+    warnings.warn(
+        f"Values assigned to {_describe_target(name)} could not be stored "
+        f"exactly as {datatype} (e.g. {assigned} was stored as {stored}).",
+        ESCDFLossyConversionWarning,
+        stacklevel=stacklevel + 1,
+    )
+
+
+def _describe_target(name):
+    """Return a description of the assignment target for messages."""
+    return "the array" if name is None else f"property {name}"
+
+
+def _convert_numeric(name, value, datatype):
+    """
+    Convert assigned data to a numeric property datatype.
+
+    Parameters
+    ----------
+    name : str or None
+        Property name, used in messages.
+    value : array-like
+        Assigned data.
+    datatype : str
+        Numeric ESCDF datatype of the property.
+
+    Returns
+    -------
+    converted : numpy.ndarray or object
+        The data converted to ``datatype``, or ``value`` unchanged if it is
+        not numeric, so that the assignment itself reports the problem.
+    difference : tuple or None
+        ``(assigned, stored)`` for the first value changed by the
+        conversion, or ``None`` if the conversion was exact.
+
+    Raises
+    ------
+    ValueError
+        If an integer datatype is assigned NaN, infinite, or out-of-range
+        values, which have no meaningful integer representation, or if a
+        finite value is too large for a floating-point datatype.
+    """
     value_array = np.asarray(value)
     if value_array.dtype.kind not in "biufc":
-        return value
+        return value, None
     target = np.dtype(datatype)
     if target.kind in "iu" and value_array.dtype.kind in "fc":
         real_part = value_array.real
         if not np.all(np.isfinite(real_part)):
             raise ValueError(
-                f"Cannot store NaN or infinite values in property {name} "
+                f"Cannot store NaN or infinite values in {_describe_target(name)} "
                 f"with integer datatype {datatype}."
             )
         # Conversion truncates toward zero, so a value is in range if its
@@ -117,7 +164,7 @@ def _convert_for_storage(name, value, datatype):
     if np.any(out_of_range):
         example = value_array[out_of_range].flat[0]
         raise ValueError(
-            f"Cannot store value {example} in property {name} with datatype "
+            f"Cannot store value {example} in {_describe_target(name)} with datatype "
             f"{datatype}, which holds values from {info.min} to {info.max}."
         )
     complex_warning = getattr(np, "exceptions", np).ComplexWarning
@@ -141,21 +188,15 @@ def _convert_for_storage(name, value, datatype):
         if np.any(overflowed):
             example = value_array[overflowed].flat[0]
             raise ValueError(
-                f"Cannot store value {example} in property {name} with "
+                f"Cannot store value {example} in {_describe_target(name)} with "
                 f"datatype {datatype}, which holds magnitudes up to "
                 f"{np.finfo(target).max}."
             )
     differs = ~_elementwise_equal_with_nan(round_trip, value_array)
-    if np.any(differs):
-        index = np.argwhere(differs)[0] if differs.ndim else ()
-        warnings.warn(
-            f"Values assigned to property {name} could not be stored exactly "
-            f"as {datatype} (e.g. {value_array[tuple(index)]} was stored as "
-            f"{converted[tuple(index)]}).",
-            ESCDFLossyConversionWarning,
-            stacklevel=3,
-        )
-    return converted
+    if not np.any(differs):
+        return converted, None
+    index = tuple(np.argwhere(differs)[0]) if differs.ndim else ()
+    return converted, (value_array[index], converted[index])
 
 
 def _elementwise_equal_with_nan(first, second):
@@ -487,7 +528,9 @@ class ESCDFProperty:
             self._h5_dataset = None
             if self.datatype == "bytes" or self.ragged:
                 self._data = RaggedArray(
-                    self.shape, "uint8" if self.datatype == "bytes" else self.datatype
+                    self.shape,
+                    "uint8" if self.datatype == "bytes" else self.datatype,
+                    name=self.name,
                 )
             elif self.datatype == "str":
                 self._data = StringArray(self.shape)
@@ -799,7 +842,9 @@ class ESCDFProperty:
             self._data = StringArray(self.shape)
         elif self.datatype == "bytes" or self.ragged:
             self._data = RaggedArray(
-                self.shape, "uint8" if self.datatype == "bytes" else self.datatype
+                self.shape,
+                "uint8" if self.datatype == "bytes" else self.datatype,
+                name=self.name,
             )
         else:
             self._data = np.ndarray(self.shape, self.datatype)
@@ -903,6 +948,8 @@ class RaggedArray(np.ndarray):
         Outer array shape.
     valid_dtype : str
         Datatype that all stored array elements must safely cast to.
+    name : str, optional
+        Name of the property the array stores, used in messages.
 
     Notes
     -----
@@ -920,11 +967,13 @@ class RaggedArray(np.ndarray):
         offset=0,
         strides=None,
         order=None,
+        name=None,
     ):
         obj = super(RaggedArray, cls).__new__(
             cls, shape, dtype, buffer, offset, strides, order
         )
         obj._valid_dtype = valid_dtype
+        obj._name = name
         for key in np.ndindex(*obj.shape):
             if valid_dtype == "str":
                 super(RaggedArray, obj).__setitem__(key, np.array(""))
@@ -936,6 +985,7 @@ class RaggedArray(np.ndarray):
         if obj is None:
             return
         self._valid_dtype = obj._valid_dtype
+        self._name = getattr(obj, "_name", None)
 
     def __setitem__(self, index, value):
         """
@@ -951,10 +1001,16 @@ class RaggedArray(np.ndarray):
         Raises
         ------
         ValueError
-            If any assigned value cannot be safely converted to the ragged
-            array's declared datatype, if any entry is not one-dimensional,
-            or if the value does not supply exactly one entry per indexed
-            element.
+            If any entry is not one-dimensional, if the value does not
+            supply exactly one entry per indexed element, or if an entry
+            cannot be stored in the declared datatype (see
+            :func:`_convert_numeric`). Nothing is stored in that case.
+
+        Warns
+        -----
+        ESCDFLossyConversionWarning
+            If any entry cannot be stored exactly in the declared datatype.
+            One warning is issued per assignment.
 
         Notes
         -----
@@ -999,26 +1055,19 @@ class RaggedArray(np.ndarray):
                     f"element (shape {target_shape}) or a rectangular array with "
                     f"one row of length n per element (shape {row_shape})."
                 )
+            # Convert every entry before storing any, so an invalid entry
+            # leaves the array unchanged.
+            assignment = np.ndarray(target_shape, dtype="object")
+            difference = None
             for key, entry in np.ndenumerate(value_obj):
-                value_obj[key] = self._as_entry(entry)
-            # Now we need to go through and check whether or not we can actually
-            # convert the types of the arrays
-            _check_casting_many_items = np.vectorize(
-                self._check_casting_single_item, otypes=[object]
+                assignment[key], entry_difference = self._convert_entry(
+                    self._as_entry(entry)
+                )
+                difference = difference or entry_difference
+            _warn_lossy_conversion(
+                self._name, self._valid_dtype, difference, stacklevel=3
             )
-            casting_success = _check_casting_many_items(value_obj).astype(bool)
-            if np.all(casting_success):
-                _cast_many_items = np.vectorize(
-                    lambda x: x.astype(self._valid_dtype), otypes=[object]
-                )
-                assignment = _cast_many_items(value_obj)
-                super(RaggedArray, self).__setitem__(index, assignment)
-            else:
-                raise ValueError(
-                    "Could not safely compute convert data to {:}: {:}".format(
-                        self._valid_dtype, str(value_obj[~casting_success])
-                    )
-                )
+            super(RaggedArray, self).__setitem__(index, assignment)
         else:
             # In the lower-level array.  In this case, we should have gotten an
             # array with the right dtype already, but it could also be a scalar
@@ -1030,17 +1079,11 @@ class RaggedArray(np.ndarray):
                         "If assigning to a specific item, it must be a standard array or a scalar object array containing a single standard array."
                     )
                 value = np.atleast_1d(value)[0]
-            value = self._as_entry(value)
-            if self._check_casting_single_item(value):
-                super(RaggedArray, self).__setitem__(
-                    index, value.astype(self._valid_dtype)
-                )
-            else:
-                raise ValueError(
-                    "Could not safely convert data to {:}: {:}".format(
-                        self._valid_dtype, str(value)
-                    )
-                )
+            entry, difference = self._convert_entry(self._as_entry(value))
+            _warn_lossy_conversion(
+                self._name, self._valid_dtype, difference, stacklevel=3
+            )
+            super(RaggedArray, self).__setitem__(index, entry)
 
     @staticmethod
     def _as_entry(item):
@@ -1083,6 +1126,41 @@ class RaggedArray(np.ndarray):
                 f"with shape {entry.shape} was supplied."
             )
         return entry
+
+    def _convert_entry(self, entry):
+        """
+        Convert a one-dimensional entry to the declared datatype.
+
+        Parameters
+        ----------
+        entry : numpy.ndarray
+            One-dimensional entry.
+
+        Returns
+        -------
+        converted : numpy.ndarray
+            Entry converted to the declared datatype.
+        difference : tuple or None
+            ``(assigned, stored)`` for the first value changed by a numeric
+            conversion, or ``None`` if the conversion was exact.
+
+        Raises
+        ------
+        ValueError
+            If a numeric entry cannot be stored in the declared datatype
+            (see :func:`_convert_numeric`), or a non-numeric entry cannot
+            be converted to it exactly.
+        """
+        is_numeric = np.dtype(self._valid_dtype).kind in "biufc"
+        if is_numeric and entry.dtype.kind in "biufc":
+            return _convert_numeric(self._name, entry, self._valid_dtype)
+        if not self._check_casting_single_item(entry):
+            raise ValueError(
+                "Could not safely convert data to {:}: {:}".format(
+                    self._valid_dtype, str(entry)
+                )
+            )
+        return entry.astype(self._valid_dtype), None
 
     def _check_casting_single_item(self, item):
         item_array = np.asarray(item)

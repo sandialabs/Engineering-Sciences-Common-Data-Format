@@ -1,4 +1,5 @@
 import sys
+import warnings
 sys.path.insert(0,'..')
 import escdf
 import pytest
@@ -100,7 +101,7 @@ def test_nan_entries_are_accepted(index, value, expected):
 
 def test_complex_nan_entry_does_not_hide_precision_loss():
     ragged = escdf.escdf_property.RaggedArray((1,), 'c8')
-    with pytest.raises(ValueError):
+    with pytest.warns(escdf.LossyConversionWarning):
         ragged[...] = [[complex(0.1, np.nan)]]
 
 
@@ -149,3 +150,102 @@ def test_dataset_and_index_assignment_interpret_ragged_input_consistently():
 
     assert from_dataset == [[1], [2]]
     assert from_index == [[3], [4]]
+
+
+@pytest.mark.parametrize('datatype, index, value', [
+    ('u1', Ellipsis, [[1.0, 255.0], [np.int64(0)]]),
+    ('i8', 0, np.array([-1, 2**62])),
+    ('f4', Ellipsis, [[1.5, np.nan], [-np.inf]]),
+    ('c8', 1, [1.5 - 2.25j]),
+    ])
+def test_exact_ragged_entries_emit_no_lossy_conversion_warning(datatype, index, value):
+    ragged = escdf.escdf_property.RaggedArray((2,), datatype, name='p')
+    with warnings.catch_warnings():
+        warnings.simplefilter('error')
+        ragged[index] = value
+
+
+@pytest.mark.parametrize('datatype, index, value, expected', [
+    ('u1', Ellipsis, [[1.5, 2], [2.7]], [[1, 2], [2]]),
+    ('u1', 0, [0.5, 3], [[0, 3], []]),
+    ('f4', Ellipsis, [[0.1], [1.0]], [[np.float32(0.1)], [1.0]]),
+    ('f8', 1, [1.0 + 2.0j], [[], [1.0]]),
+    ])
+def test_lossy_ragged_entries_warn_once_and_store_converted_values(
+        datatype, index, value, expected):
+    ragged = escdf.escdf_property.RaggedArray((2,), datatype, name='p')
+    with pytest.warns(escdf.LossyConversionWarning, match='property p') as record:
+        ragged[index] = value
+    assert len(record) == 1
+    for entry, expected_entry in zip(ragged.flat, expected):
+        assert entry.dtype == datatype
+        np.testing.assert_array_equal(entry, expected_entry)
+
+
+@pytest.mark.parametrize('datatype, index, value, message', [
+    ('u1', Ellipsis, [[1, 2], np.array([300])], 'from 0 to 255'),
+    ('u8', 0, np.array([-1, 2]), 'from 0 to'),
+    ('u1', Ellipsis, [[1.0], [np.nan]], 'NaN or infinite'),
+    ('f4', 1, [1e300], 'magnitudes up to'),
+    ])
+def test_out_of_range_ragged_entries_raise_and_store_nothing(
+        datatype, index, value, message):
+    ragged = escdf.escdf_property.RaggedArray((2,), datatype, name='p')
+    ragged[...] = [[7], [8]]
+    with pytest.raises(ValueError, match=message):
+        ragged[index] = value
+    assert [entry.tolist() for entry in ragged.flat] == [[7], [8]]
+
+
+@pytest.fixture
+def ragged_integer_or_real_specification(tmp_path):
+    spec_dir = tmp_path / 'ragged_specs'
+    spec_dir.mkdir()
+    (spec_dir / 'ragged_integer_or_real_spec.txt').write_text(
+        'ragged_integer_or_real_spec - v0.1.0\n'
+        '------------------------------------\n'
+        'extends: activity_result\n'
+        '\n'
+        'properties\n'
+        '----------\n'
+        'counts - u1 - num_values - variable_length,or:counts:small_integers\n'
+        'counts - f8 - num_values - variable_length,or:counts:real_numbers\n'
+        'only_counts - u1 - num_values - variable_length\n',
+        encoding='utf-8',
+    )
+    escdf.reload_specification_cache()
+    escdf.load_specification_directory(str(spec_dir))
+    yield
+    escdf.reload_specification_cache()
+
+
+@pytest.mark.parametrize('value, expected_datatype', [
+    ([[1.5, 2.0], [3.0]], 'f8'),
+    ([[1.0, 2.0], [3.0]], 'u1'),
+    ([[1, 2], np.array([-1])], 'f8'),
+    ])
+def test_ragged_candidate_selection_rejects_lossy_definitions_without_warning(
+        ragged_integer_or_real_specification, value, expected_datatype):
+    dataset = escdf.Dataset('ds', 'ragged_integer_or_real_spec', 'Ragged lossy test')
+    with warnings.catch_warnings():
+        warnings.simplefilter('error')
+        dataset.counts = value
+    assert dataset.counts.datatype == expected_datatype
+
+
+def test_lossy_assignment_to_single_definition_ragged_property_warns(
+        ragged_integer_or_real_specification):
+    dataset = escdf.Dataset('ds', 'ragged_integer_or_real_spec', 'Ragged lossy test')
+    with pytest.warns(escdf.LossyConversionWarning,
+                      match='property only_counts .*1.5 was stored as 1') as record:
+        dataset.only_counts = [[1.5, 2.0], [3.7]]
+    assert len(record) == 1
+    assert [entry.tolist() for entry in dataset.only_counts[...].flat] == [[1, 2], [3]]
+
+
+def test_out_of_range_assignment_to_single_definition_ragged_property_raises(
+        ragged_integer_or_real_specification):
+    dataset = escdf.Dataset('ds', 'ragged_integer_or_real_spec', 'Ragged lossy test')
+    with pytest.raises(ValueError, match='Could not build') as error:
+        dataset.only_counts = [[1, 2], [300]]
+    assert 'from 0 to 255' in str(error.value.__cause__)
